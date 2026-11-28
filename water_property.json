@@ -1,0 +1,30 @@
+{
+    "273.15" : 
+    {
+        "volume_specific" : 0.001,
+        "viscosity_dynamic" : 1.750e-3,
+        "specific_heat" : 4217,
+        "thermal_conductivity" : 0.569
+    },
+    "275" : 
+    {
+        "volume_specific" : 0.001,
+        "viscosity_dynamic" : 1.652e-3,
+        "specific_heat" : 4211,
+        "thermal_conductivity" : 0.574
+    },
+    "280" : 
+    {
+        "volume_specific" : 0.001,
+        "viscosity_dynamic" : 1.422e-3,
+        "specific_heat" : 4189,
+        "thermal_conductivity" : 0.582
+    },
+    "285" : 
+    {
+        "volume_specific" : 0.001,
+        "viscosity_dynamic" : 1.225e-3,
+        "specific_heat" : 4189,
+        "thermal_conductivity" : 0.590
+    },
+}

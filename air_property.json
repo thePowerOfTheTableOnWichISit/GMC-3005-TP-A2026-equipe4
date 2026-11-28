@@ -1,0 +1,352 @@
+{
+    "100" : 
+    {
+        "density" : 3.5562,
+        "specific_heat" : 1032,
+        "viscosity_dynamic" : 7.11e-6,
+        "viscosity_kinematic" : 2.00e-6,
+        "thermal_conductivity" : 9.34e-3,
+        "thermal_diffusivity" : 2.54e-6,
+        "prandtl" : 0.786
+    },
+    "150" : 
+    {
+        "density" : 2.3364,
+        "specific_heat" : 1012,
+        "viscosity_dynamic" : 10.34e-6,
+        "viscosity_kinematic" : 4.426e-6,
+        "thermal_conductivity" : 13.8e-3,
+        "thermal_diffusivity" : 5.84e-6,
+        "prandtl" : 0.758
+    },
+    "200" : 
+    {
+        "density" : 1.7458,
+        "specific_heat" : 1007,
+        "viscosity_dynamic" : 13.25e-6,
+        "viscosity_kinematic" : 7.590e-6,
+        "thermal_conductivity" : 18.1e-3,
+        "thermal_diffusivity" : 10.3e-6,
+        "prandtl" : 0.737
+    },
+    "250" : 
+    {
+        "density" : 1.3947,
+        "specific_heat" : 1006,
+        "viscosity_dynamic" : 15.96e-6,
+        "viscosity_kinematic" : 11.44e-6,
+        "thermal_conductivity" : 22.3e-3,
+        "thermal_diffusivity" : 15.9e-6,
+        "prandtl" : 0.720
+    },
+    "300" : 
+    {
+        "density" : 1.1614,
+        "specific_heat" : 1007,
+        "viscosity_dynamic" : 18.46e-6,
+        "viscosity_kinematic" : 15.89e-6,
+        "thermal_conductivity" : 26.3e-3,
+        "thermal_diffusivity" : 22.5e-6,
+        "prandtl" : 0.707
+    },
+    "350" : 
+    {
+        "density" : 0.9950,
+        "specific_heat" : 1009,
+        "viscosity_dynamic" : 20.82e-6,
+        "viscosity_kinematic" : 20.92e-6,
+        "thermal_conductivity" : 30.0e-3,
+        "thermal_diffusivity" : 29.9e-6,
+        "prandtl" : 0.700
+    },
+    "400" : 
+    {
+        "density" : 0.8711,
+        "specific_heat" : 1014,
+        "viscosity_dynamic" : 23.01e-6,
+        "viscosity_kinematic" : 26.41e-6,
+        "thermal_conductivity" : 33.8e-3,
+        "thermal_diffusivity" : 38.3e-6,
+        "prandtl" : 0.690
+    },
+    "450" : 
+    {
+        "density" : 0.7740,
+        "specific_heat" : 1021,
+        "viscosity_dynamic" : 25.07e-6,
+        "viscosity_kinematic" : 32.39e-6,
+        "thermal_conductivity" : 37.3e-3,
+        "thermal_diffusivity" : 47.2e-6,
+        "prandtl" : 0.686
+    },
+    "500" : 
+    {
+        "density" : 0.6964,
+        "specific_heat" : 1030,
+        "viscosity_dynamic" : 27.01e-6,
+        "viscosity_kinematic" : 38.79e-6,
+        "thermal_conductivity" : 40.7e-3,
+        "thermal_diffusivity" : 56.7e-6,
+        "prandtl" : 0.684
+    },
+    "550" : 
+    {
+        "density" : 0.6329,
+        "specific_heat" : 1040,
+        "viscosity_dynamic" : 28.84e-6,
+        "viscosity_kinematic" : 45.57e-6,
+        "thermal_conductivity" : 43.9e-3,
+        "thermal_diffusivity" : 66.7e-6,
+        "prandtl" : 0.683
+    },
+    "600" : 
+    {
+        "density" : 0.5804,
+        "specific_heat" : 1051,
+        "viscosity_dynamic" : 30.58e-6,
+        "viscosity_kinematic" : 52.69e-6,
+        "thermal_conductivity" : 46.9e-3,
+        "thermal_diffusivity" : 76.9e-6,
+        "prandtl" : 0.685
+    },
+    "650" : 
+    {
+        "density" : 0.5356,
+        "specific_heat" : 1063,
+        "viscosity_dynamic" : 32.25e-6,
+        "viscosity_kinematic" : 60.21e-6,
+        "thermal_conductivity" : 49.7e-3,
+        "thermal_diffusivity" : 87.3e-6,
+        "prandtl" : 0.690
+    },
+    "700" : 
+    {
+        "density" : 0.4975,
+        "specific_heat" : 1075,
+        "viscosity_dynamic" : 33.88e-6,
+        "viscosity_kinematic" : 68.10e-6,
+        "thermal_conductivity" : 52.4e-3,
+        "thermal_diffusivity" : 98.0e-6,
+        "prandtl" : 0.695
+    },
+    "750" : 
+    {
+        "density" : 0.4643,
+        "specific_heat" : 1087,
+        "viscosity_dynamic" : 35.46e-6,
+        "viscosity_kinematic" : 76.37e-6,
+        "thermal_conductivity" : 54.9e-3,
+        "thermal_diffusivity" : 109e-6,
+        "prandtl" : 0.702
+    },
+    "800" : 
+    {
+        "density" : 0.4354,
+        "specific_heat" : 1099,
+        "viscosity_dynamic" : 36.98e-6,
+        "viscosity_kinematic" : 84.93e-6,
+        "thermal_conductivity" : 57.3e-3,
+        "thermal_diffusivity" : 120e-6,
+        "prandtl" : 0.709
+    },
+    "850" : 
+    {
+        "density" : 0.4097,
+        "specific_heat" : 1110,
+        "viscosity_dynamic" : 38.43e-6,
+        "viscosity_kinematic" : 93.80e-6,
+        "thermal_conductivity" : 59.6e-3,
+        "thermal_diffusivity" : 131e-6,
+        "prandtl" : 0.716
+    },
+    "900" : 
+    {
+        "density" : 0.3868,
+        "specific_heat" : 1121,
+        "viscosity_dynamic" : 39.81e-6,
+        "viscosity_kinematic" : 102.9e-6,
+        "thermal_conductivity" : 62.0e-3,
+        "thermal_diffusivity" : 143e-6,
+        "prandtl" : 0.720
+    },
+    "950" : 
+    {
+        "density" : 0.3666,
+        "specific_heat" : 1131,
+        "viscosity_dynamic" : 41.13e-6,
+        "viscosity_kinematic" : 112.2e-6,
+        "thermal_conductivity" : 64.3e-3,
+        "thermal_diffusivity" : 155e-6,
+        "prandtl" : 0.723
+    },
+    "1000" : 
+    {
+        "density" : 0.3482,
+        "specific_heat" : 1141,
+        "viscosity_dynamic" : 42.44e-6,
+        "viscosity_kinematic" : 121.9e-6,
+        "thermal_conductivity" : 66.7e-3,
+        "thermal_diffusivity" : 168e-6,
+        "prandtl" : 0.726
+    },
+    "1100" : 
+    {
+        "density" : 0.3166,
+        "specific_heat" : 1159,
+        "viscosity_dynamic" : 44.90e-6,
+        "viscosity_kinematic" : 141.8e-6,
+        "thermal_conductivity" : 71.5e-3,
+        "thermal_diffusivity" : 195e-6,
+        "prandtl" : 0.728
+    },
+    "1200" : 
+    {
+        "density" : 0.2902,
+        "specific_heat" : 1175,
+        "viscosity_dynamic" : 47.30e-6,
+        "viscosity_kinematic" : 162.9e-6,
+        "thermal_conductivity" : 76.3e-3,
+        "thermal_diffusivity" : 224e-6,
+        "prandtl" : 0.728
+    },
+    "1300" : 
+    {
+        "density" : 0.2679,
+        "specific_heat" : 1189,
+        "viscosity_dynamic" : 49.60e-6,
+        "viscosity_kinematic" : 185.1e-6,
+        "thermal_conductivity" : 82e-3,
+        "thermal_diffusivity" : 257e-6,
+        "prandtl" : 0.719
+    },
+    "1400" : 
+    {
+        "density" : 0.2488,
+        "specific_heat" : 1207,
+        "viscosity_dynamic" : 53.0e-6,
+        "viscosity_kinematic" : 213e-6,
+        "thermal_conductivity" : 91e-3,
+        "thermal_diffusivity" : 303e-6,
+        "prandtl" : 0.703
+    },
+    "1500" : 
+    {
+        "density" : 0.2322,
+        "specific_heat" : 1230,
+        "viscosity_dynamic" : 55.7e-6,
+        "viscosity_kinematic" : 240e-6,
+        "thermal_conductivity" : 100e-3,
+        "thermal_diffusivity" : 350e-6,
+        "prandtl" : 0.685
+    },
+    "1600" : 
+    {
+        "density" : 0.2177,
+        "specific_heat" : 1248,
+        "viscosity_dynamic" : 58.4e-6,
+        "viscosity_kinematic" : 268e-6,
+        "thermal_conductivity" : 106e-3,
+        "thermal_diffusivity" : 390e-6,
+        "prandtl" : 0.688
+    },
+    "1700" : 
+    {
+        "density" : 0.2049,
+        "specific_heat" : 1267,
+        "viscosity_dynamic" : 61.1e-6,
+        "viscosity_kinematic" : 298e-6,
+        "thermal_conductivity" : 113e-3,
+        "thermal_diffusivity" : 435e-6,
+        "prandtl" : 0.685
+    },
+    "1800" : 
+    {
+        "density" : 0.1935,
+        "specific_heat" : 1286,
+        "viscosity_dynamic" : 63.7e-6,
+        "viscosity_kinematic" : 329e-6,
+        "thermal_conductivity" : 120e-3,
+        "thermal_diffusivity" : 482e-6,
+        "prandtl" : 0.683
+    },
+    "1900" : 
+    {
+        "density" : 0.1833,
+        "specific_heat" : 1307,
+        "viscosity_dynamic" : 66.3e-6,
+        "viscosity_kinematic" : 362e-6,
+        "thermal_conductivity" : 128e-3,
+        "thermal_diffusivity" : 534e-6,
+        "prandtl" : 0.677
+    },
+    "2000" : 
+    {
+        "density" : 0.1741,
+        "specific_heat" : 1337,
+        "viscosity_dynamic" : 68.9e-6,
+        "viscosity_kinematic" : 396e-6,
+        "thermal_conductivity" : 137e-3,
+        "thermal_diffusivity" : 589e-6,
+        "prandtl" : 0.672
+    },
+    "2100" : 
+    {
+        "density" : 0.1658,
+        "specific_heat" : 1372,
+        "viscosity_dynamic" : 71.5e-6,
+        "viscosity_kinematic" : 431e-6,
+        "thermal_conductivity" : 147e-3,
+        "thermal_diffusivity" : 646e-6,
+        "prandtl" : 0.667
+    },
+    "2200" : 
+    {
+        "density" : 0.1582,
+        "specific_heat" : 1417,
+        "viscosity_dynamic" : 74.0e-6,
+        "viscosity_kinematic" : 468e-6,
+        "thermal_conductivity" : 160e-3,
+        "thermal_diffusivity" : 714e-6,
+        "prandtl" : 0.655
+    },
+    "2300" : 
+    {
+        "density" : 0.1513,
+        "specific_heat" : 1478,
+        "viscosity_dynamic" : 76.6e-6,
+        "viscosity_kinematic" : 506e-6,
+        "thermal_conductivity" : 175e-3,
+        "thermal_diffusivity" : 783e-6,
+        "prandtl" : 0.647
+    },
+    "2400" : 
+    {
+        "density" : 0.1448,
+        "specific_heat" : 1558,
+        "viscosity_dynamic" : 79.2e-6,
+        "viscosity_kinematic" : 547e-6,
+        "thermal_conductivity" : 196e-3,
+        "thermal_diffusivity" : 869e-6,
+        "prandtl" : 0.630
+    },
+    "2500" : 
+    {
+        "density" : 0.1389,
+        "specific_heat" : 1665,
+        "viscosity_dynamic" : 81.8e-6,
+        "viscosity_kinematic" : 589e-6,
+        "thermal_conductivity" : 222e-3,
+        "thermal_diffusivity" : 960e-6,
+        "prandtl" : 0.613
+    },
+    "3000" : 
+    {
+        "density" : 0.1135,
+        "specific_heat" : 2726,
+        "viscosity_dynamic" : 95.5e-6,
+        "viscosity_kinematic" : 841e-6,
+        "thermal_conductivity" : 486e-3,
+        "thermal_diffusivity" : 1570e-6,
+        "prandtl" : 0.536
+    }
+}
