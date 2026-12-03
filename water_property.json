@@ -4,27 +4,39 @@
         "volume_specific" : 0.001,
         "viscosity_dynamic" : 1.750e-3,
         "specific_heat" : 4217,
-        "thermal_conductivity" : 0.569
+        "thermal_conductivity" : 0.569,
+        "beta" : -0.00006805
     },
     "275" : 
     {
         "volume_specific" : 0.001,
         "viscosity_dynamic" : 1.652e-3,
         "specific_heat" : 4211,
-        "thermal_conductivity" : 0.574
+        "thermal_conductivity" : 0.574,
+        "beta" : -0.00003274
     },
     "280" : 
     {
         "volume_specific" : 0.001,
         "viscosity_dynamic" : 1.422e-3,
-        "specific_heat" : 4189,
-        "thermal_conductivity" : 0.582
+        "specific_heat" : 4198,
+        "thermal_conductivity" : 0.582,
+        "beta" : 0.00004604
     },
     "285" : 
     {
         "volume_specific" : 0.001,
         "viscosity_dynamic" : 1.225e-3,
         "specific_heat" : 4189,
-        "thermal_conductivity" : 0.590
+        "thermal_conductivity" : 0.590,
+        "beta" : 0.0001141
     },
+    "290" : 
+    {
+        "volume_specific" : 0.001,
+        "viscosity_dynamic" : 1.08e-3,
+        "specific_heat" : 4184,
+        "thermal_conductivity" : 0.598,
+        "beta" : 0.000174
+    }
 }

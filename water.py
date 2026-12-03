@@ -46,8 +46,10 @@ class Water:
     def interp_array(cls, name, temperatures):
         """
         Vectorised property lookup: value of the tabulated property `name`
-        ("volume_specific", "viscosity_dynamic", "specific_heat" or
-        "thermal_conductivity") at every temperature (K) of `temperatures`.
+        ("volume_specific", "viscosity_dynamic", "specific_heat",
+        "thermal_conductivity" or "beta", the volumetric thermal expansion
+        coefficient, 1/K, negative below 4 °C) at every temperature (K) of
+        `temperatures`.
         Same interpolation / extrapolation rule as the per-object getters.
         """
         cls._load_data()

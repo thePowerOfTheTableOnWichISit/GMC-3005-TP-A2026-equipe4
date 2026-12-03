@@ -14,6 +14,14 @@ TEMPERATURE_CMAP = LinearSegmentedColormap.from_list("water_temperature", [
 CONTEXT_COLOR = "#6b6b6b"   # neutral gray for the air temperature
 PROFILE_COLOR = "#1757ac"   # water profile at the freeze (from the ramp)
 GRID_COLOR = "#e0e0e0"
+INK_COLOR = "#1f1f1f"       # markers and text on the ice map
+
+# Ice fraction phi: second sequential context, its own single-hue ramp
+# (orange, light -> dark = no ice -> full of ice).
+ICE_CMAP = LinearSegmentedColormap.from_list("ice_fraction", [
+    "#fdeee4", "#fbcfb2", "#f8a77a", "#f47230", "#d0561b", "#a14112", "#72300d",
+])
+ICE_PROFILE_COLOR = "#d0561b"
 
 
 def _block_mean(values, max_size, axis):
@@ -33,42 +41,105 @@ def _block_mean(values, max_size, axis):
     return sums / counts.reshape(shape)
 
 
+def _section_starts(sim):
+    """Distance from the inlet of the start of every section (m)."""
+    return np.concatenate([[0.0], np.cumsum(sim.L)[:-1]])
+
+
+def _freeze_name(sim):
+    """Name of the freeze event: first ice (ice model) or first 0 °C."""
+    return "first ice" if getattr(sim, "ice", False) else "first 0 °C"
+
+
+def _style_profile(ax, legend_loc="upper left", legend_frame=False):
+    ax.tick_params(labelleft=False)
+    ax.grid(color=GRID_COLOR, lw=0.8)
+    ax.set_axisbelow(True)
+    legend = ax.legend(loc=legend_loc, fontsize="small", frameon=legend_frame)
+    if legend_frame:   # opaque, over the lines it crosses
+        legend.get_frame().set(facecolor="white", edgecolor="none",
+                               alpha=1.0)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+
+def _mark_event(ax, x, y, text, color, x_range):
+    """
+    Cross at (x, y) on a map with its label, on the side of the cross with
+    the most room (x_range: limits of the time axis, in date numbers).
+    """
+    ax.plot(x, y, ls="none", marker="x", ms=10, mew=2.5, color=color,
+            clip_on=False, zorder=3)
+    left = x > 0.5 * (x_range[0] + x_range[1])   # label to the left
+    ax.annotate(text, (x, y), xytext=(-10 if left else 10, 10),
+                textcoords="offset points", ha="right" if left else "left",
+                va="bottom", color=color,
+                bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=color,
+                          lw=0.8))
+
+
 def _plot_freeze_profile(ax, sim):
     """
-    Water temperature along the pipe when it first reaches 0 °C (row
-    first_freeze_hour + first_freeze_step of sim.temperatures), and at the
-    start of that hour if the freeze happens during the hour.
+    Water temperature along the pipe at the freeze (sim.freeze_temperatures),
+    and at the start of that hour (row first_freeze_hour of
+    sim.temperatures) if the freeze happens during the hour.
     """
     h, k = sim.first_freeze_hour, sim.first_freeze_step
-    start = np.concatenate([[0.0], np.cumsum(sim.L)[:-1]])  # sections (m)
+    start = _section_starts(sim)
     if k > 0:
         ax.plot(sim.temperatures[h] - 273.15, start, color=CONTEXT_COLOR,
                 lw=1.0, label=f"{sim.hour_labels[h][11:]} (start of the hour)")
-    ax.plot(sim.temperatures[h + k] - 273.15, start, color=PROFILE_COLOR,
-            lw=1.5, label=f"{sim.first_freeze_label[11:]} (first 0 °C)")
+    ax.plot(sim.freeze_temperatures - 273.15, start, color=PROFILE_COLOR,
+            lw=1.5, label=f"{sim.first_freeze_label[11:]} ({_freeze_name(sim)})")
     ax.axvline(0.0, color=FREEZING_COLOR, lw=0.8, ls="--")
-    T_frozen = sim.temperatures[h + k, sim.first_freeze_section] - 273.15
+    T_frozen = sim.freeze_temperatures[sim.first_freeze_section] - 273.15
     ax.plot(T_frozen, sim.first_freeze_position, ls="none", marker="x",
             ms=10, mew=2.5, color=FREEZING_COLOR, zorder=3)
     ax.set_xlabel("Water temperature (°C)")
     ax.set_title(f"Along the pipe, {sim.first_freeze_label[:10]}", loc="left")
-    ax.tick_params(labelleft=False)
-    ax.grid(color=GRID_COLOR, lw=0.8)
-    ax.set_axisbelow(True)
-    ax.legend(loc="upper left", fontsize="small", frameon=False)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
+    _style_profile(ax)
+
+
+def _plot_ice_profile(ax, sim):
+    """
+    Ice fraction phi along the pipe at the first blockage, or at the end of
+    the simulation if no section is blocked.
+    """
+    start = _section_starts(sim)
+    blocked = sim.first_blockage_hour is not None
+    if blocked:
+        phi = sim.blockage_ice_fractions
+        label = f"{sim.first_blockage_label[11:]} (first blockage)"
+        title = f"Ice, {sim.first_blockage_label[:10]}"
+    else:
+        phi = sim.ice_fractions[-1]
+        label = "end of the simulation"
+        title = "Ice at the end"
+    ax.plot(phi * 100.0, start, color=ICE_PROFILE_COLOR, lw=1.5, label=label)
+    ax.axvline(sim.blockage_fraction * 100.0, color=INK_COLOR, lw=0.8,
+               ls="--", label=f"blockage (φ = {sim.blockage_fraction:.0%})")
+    if blocked:
+        ax.plot(phi[sim.first_blockage_section] * 100.0,
+                sim.first_blockage_position, ls="none", marker="x", ms=10,
+                mew=2.5, color=INK_COLOR, zorder=3)
+    ax.set_xlim(0.0, 100.0)
+    ax.set_xlabel("Ice fraction φ (%)")
+    ax.set_title(title, loc="left")
+    _style_profile(ax, legend_loc="lower right", legend_frame=True)
 
 
 def plot_temperature_map(sim, save_path=None, max_times=2000, max_positions=1000):
     """
     2-D colour map of the water temperature along the pipe as a function of
     time, with the air temperature below on the same time axis. The map
-    shows the water at the start of each hour. When the water reaches 0 °C,
-    the freeze is marked on the map and a panel on the right shows the
-    water along the pipe at the freeze (and at the start of that hour):
-    with run(exact_freeze=True) the freeze happens during the last hour,
-    after the last column of the map.
+    shows the water at the start of each hour. When the water freezes
+    (first ice, or first 0 °C without ice model), the freeze is marked on
+    the map and a panel on the right shows the water along the pipe at the
+    freeze (and at the start of that hour): with run(exact_freeze=True)
+    the stop happens during the last hour, after the last column of the
+    map. With ice, a second map shows the ice fraction phi, with the first
+    blockage marked, and a panel on the right phi along the pipe at the
+    blockage (or at the end).
 
     sim           : a ThermalSimulation on which run() has been called
     save_path     : if given (e.g. "temperature_map.png"), save the figure
@@ -94,15 +165,24 @@ def plot_temperature_map(sim, save_path=None, max_times=2000, max_positions=1000
     # [hour, section] (K) -> [position, time] (°C), reduced for drawing.
     water_c = _block_mean(sim.temperatures[:n_hours], max_times, axis=0)
     water_c = _block_mean(water_c, max_positions, axis=1).T - 273.15
+    # Water at 0 °C stored in float32 (273.15 K -> 273.14999 K) reads
+    # -6e-6 °C: it is at 0 °C, not below (e.g. in contact with ice).
+    water_c[(water_c < 0.0) & (water_c > -1e-3)] = 0.0
     air_c = sim.air_temperatures[:n_hours] - 273.15
+    x_range = (mdates.date2num(t_start), mdates.date2num(t_end))
 
     frozen = sim.first_freeze_time is not None
-    fig = plt.figure(figsize=(14 if frozen else 12, 7), layout="constrained")
-    grid = fig.add_gridspec(2, 3 if frozen else 2, height_ratios=[3, 1],
-                            width_ratios=[1, 0.02, 0.3] if frozen else [1, 0.02])
+    ice_rows = getattr(sim, "ice_fractions", None)
+    has_ice = ice_rows is not None and float(np.max(ice_rows)) > 0.0
+    side = frozen or has_ice            # column of profiles on the right
+    fig = plt.figure(figsize=(14 if side else 12, 10 if has_ice else 7),
+                     layout="constrained")
+    grid = fig.add_gridspec(3 if has_ice else 2, 3 if side else 2,
+                            height_ratios=[3, 3, 1] if has_ice else [3, 1],
+                            width_ratios=[1, 0.02, 0.3] if side else [1, 0.02])
     ax_map = fig.add_subplot(grid[0, 0])
     ax_cbar = fig.add_subplot(grid[0, 1])
-    ax_air = fig.add_subplot(grid[1, 0], sharex=ax_map)
+    ax_air = fig.add_subplot(grid[-1, 0], sharex=ax_map)
 
     # ------------------------------------------- water temperature colour map
     # If any cell is below 0 °C, start the blue ramp exactly at 0 °C so every
@@ -122,18 +202,42 @@ def plot_temperature_map(sim, save_path=None, max_times=2000, max_positions=1000
     fig.colorbar(image, cax=ax_cbar, label="Water temperature (°C)",
                  extend="min" if freezing else "neither")
 
-    # First water at 0 °C (time and distance from the inlet).
+    # First ice / water at 0 °C (time and distance from the inlet).
     if frozen:
-        x = mdates.date2num(sim.first_freeze_time)
         y = sim.first_freeze_position
-        ax_map.plot(x, y, ls="none", marker="x", ms=10, mew=2.5,
-                    color=FREEZING_COLOR, clip_on=False, zorder=3)
-        ax_map.annotate(f"first 0 °C: {sim.first_freeze_label}, {y:.0f} m",
-                        (x, y), xytext=(-10, 10), textcoords="offset points",
-                        ha="right", va="bottom", color=FREEZING_COLOR,
-                        bbox=dict(boxstyle="round,pad=0.3", fc="white",
-                                  ec=FREEZING_COLOR, lw=0.8))
+        _mark_event(ax_map, mdates.date2num(sim.first_freeze_time), y,
+                    f"{_freeze_name(sim)}: {sim.first_freeze_label}, "
+                    f"{y:.0f} m", FREEZING_COLOR, x_range)
         _plot_freeze_profile(fig.add_subplot(grid[0, 2], sharey=ax_map), sim)
+
+    # ------------------------------------------------ ice fraction colour map
+    if has_ice:
+        ax_ice = fig.add_subplot(grid[1, 0], sharex=ax_map, sharey=ax_map)
+        ice_c = _block_mean(ice_rows[:n_hours], max_times, axis=0)
+        ice_c = _block_mean(ice_c, max_positions, axis=1).T * 100.0
+        ice_image = ax_ice.imshow(
+            ice_c, cmap=ICE_CMAP, aspect="auto", origin="lower",
+            interpolation="nearest", vmin=0.0,
+            extent=(mdates.date2num(t_start), mdates.date2num(t_end),
+                    0.0, sim.tube.total_length),
+        )
+        ax_ice.set_ylabel("Position along the pipe (m)\ninlet (0) → outlet")
+        ax_ice.set_title("Ice fraction of the cross-section, φ", loc="left")
+        ax_ice.tick_params(labelbottom=False)
+        ice_cbar = fig.colorbar(ice_image, cax=fig.add_subplot(grid[1, 1]),
+                                label="Ice fraction φ (%)")
+        blockage = sim.blockage_fraction * 100.0
+        if blockage <= ice_image.get_clim()[1]:
+            ice_cbar.ax.axhline(blockage, color=INK_COLOR, lw=1.0)
+        if sim.first_blockage_time is not None:
+            y = sim.first_blockage_position
+            _mark_event(ax_ice, mdates.date2num(sim.first_blockage_time), y,
+                        f"first blockage (φ ≥ {sim.blockage_fraction:.0%}): "
+                        f"{sim.first_blockage_label}, {y:.0f} m",
+                        INK_COLOR, x_range)
+        for spine in ("top", "right"):
+            ax_ice.spines[spine].set_visible(False)
+        _plot_ice_profile(fig.add_subplot(grid[1, 2], sharey=ax_map), sim)
 
     # ---------------------------------------------------- air temperature
     ax_air.plot(times, air_c, color=CONTEXT_COLOR, lw=0.6)

@@ -47,13 +47,25 @@ def step_profile(n_hours, switch, before, after):
     return values
 
 
+def _frozen_before(sim, switch):
+    """
+    True if, at the start of an hour before hour `switch`, the water of a
+    section was at or below 0 °C, or (ice model) a section had ice.
+    """
+    if switch == 0:
+        return False
+    if sim.temperatures[:switch].min() <= FREEZING_POINT:
+        return True
+    return bool(sim.ice_fractions is not None
+                and sim.ice_fractions[:switch].max() > 0.0)
+
+
 def _case_result(sim, switch, labels):
     """Result dict of a simulation that has run, see run_intake_drop_cases()."""
     return dict(
         switch_hour=switch,
         switch_label=labels[switch],
-        frozen_before_switch=bool(
-            switch > 0 and sim.temperatures[:switch].min() <= FREEZING_POINT),
+        frozen_before_switch=_frozen_before(sim, switch),
         freeze_hour=sim.first_freeze_hour,
         freeze_label=sim.first_freeze_label,
         freeze_position=sim.first_freeze_position,
@@ -185,7 +197,7 @@ def run_heating_cut_cases(n, sim_params, model=ThermalSimulationLinear,
 
 
 def run_cold_intake_drop(sim_params, model=ThermalSimulationLinear,
-                         T_air=-45.0, wind_speed=72.0, T_before=10.0,
+                         T_air=-45.0, wind_speed=72.0, T_before=1.82,
                          T_after=0.1, weather=None, verbose=True,
                          exact_freeze=True):
     """
@@ -218,6 +230,120 @@ def run_cold_intake_drop(sim_params, model=ThermalSimulationLinear,
     sim.run(verbose=verbose, exact_freeze=exact_freeze)
     plot_temperature_map(sim)
     return _case_result(sim, switch, labels)
+
+
+def _split_weather(weather, n_months):
+    """
+    (first n_months months, the months after) of `weather`, as two copies;
+    `weather` is not modified.
+    """
+    if not 1 <= n_months < len(weather.months):
+        raise ValueError(f"n_months must be between 1 and "
+                         f"{len(weather.months) - 1}, got {n_months}")
+    rest = weather.with_values()   # copy of every month
+    rest.months = rest.months[n_months:]
+    rest.data = rest.data[n_months:]
+    return weather.first_months(n_months), rest
+
+
+def _continue_from(sim, previous):
+    """
+    Start `sim` (not run yet) from the state at the end of `previous`, a
+    simulation of the same pipe that has run: the water temperature of
+    every section, the outer surface temperature and the ice of every
+    section, the whole state of a simulation.
+    """
+    T_water = np.array(previous._current_temperatures(), dtype=float)
+    sim.tube.set_temperatures(T_water)
+    if isinstance(sim, ThermalSimulationLinear):
+        sim.T_water = T_water
+    sim.T_surface = np.array(previous.T_surface, dtype=float)
+    sim.ice_area = np.array(previous.ice_area, dtype=float)
+
+
+def run_cold_flow_drop(sim_params, model=ThermalSimulationLinear,
+                       T_air=-45.0, wind_speed=72.0, T_intake=1.82,
+                       flow_after=950/2, months_before=None, weather=None,
+                       verbose=True, exact_freeze=True):
+    """
+    Same as run_cold_intake_drop(), but the flow rate drops instead of the
+    intake temperature. With the air at T_air (°C) and the wind at
+    wind_speed (km/h) at every hour and the intake water at T_intake (°C),
+    the water flows at sim_params["flow_rate"] (m^3/day) during the first
+    year of the weather data (or its first months_before months), then at
+    flow_after (m^3/day) from 00:00 on the first day of the next month until
+    the end of the simulation.
+
+    The flow rate sets dT (time for the water to cross one section), so it
+    is constant in a simulation: this is two simulations, the second one,
+    at flow_after, starting from the state at the end of the first one
+    (see _continue_from()). This gives the same result as one simulation
+    with the drop. The temperature map shows the second one, from the drop
+    on.
+
+    sim_params : parameters of `model` (dict), with the flow rate before the
+                 drop; T_intake is set here and the weather is given
+                 separately
+    model      : simulation class, ThermalSimulationLinear (default) or
+                 ThermalSimulation (much slower)
+    flow_after : flow rate after the drop (m^3/day, > 0); None (default):
+                 half the flow rate before. For the flow rate 0 (pump
+                 stopped), see ThermalSimulationStagnant in
+                 simulation_temps_reponse.py.
+    months_before : months of the weather data before the drop; None
+                 (default): its first year, like run_cold_intake_drop()
+    weather    : optional WeatherData (for its calendar of hours), loaded
+                 from the default file if omitted; it is not modified
+    verbose    : print the progress of the simulations
+    exact_freeze : exact time of the freeze and stop there, see
+                 run_intake_drop_cases()
+
+    Returns the result dict of run_intake_drop_cases() for this case, with
+    flow_before and flow_after (m^3/day). hours_to_freeze counts from the
+    drop.
+    """
+    if weather is None:
+        weather = WeatherData()
+    cold = weather.with_values(**{"Temp": T_air, "Wind Spd": wind_speed})
+    if months_before is None:   # the first year
+        first_year = cold.months[0][0]
+        months_before = sum(1 for year, _ in cold.months if year == first_year)
+    weather_before, weather_after = _split_weather(cold, months_before)
+
+    flow_before = float(sim_params["flow_rate"])
+    if flow_after is None:
+        flow_after = flow_before / 2.0
+    params = dict(sim_params, T_intake=T_intake + KELVIN)
+
+    before = model(**params, weather=weather_before)
+    before.run(verbose=verbose)
+    frozen_before_switch = bool(
+        before.first_freeze_hour is not None
+        or before._current_temperatures().min() <= FREEZING_POINT
+        or np.any(before.ice_area > 0.0))
+    switch = len(before.hour_labels)
+
+    after = model(**dict(params, flow_rate=flow_after), weather=weather_after)
+    _continue_from(after, before)
+    del before   # its [hour, section] matrix takes ~100 MB
+    if verbose:
+        print(f"Flow rate {flow_before:g} -> {flow_after:g} m³/day at "
+              f"{after.hour_labels[0]}", flush=True)
+    after.run(verbose=verbose, exact_freeze=exact_freeze)
+    plot_temperature_map(after)
+
+    return dict(
+        switch_hour=switch,
+        switch_label=after.hour_labels[0],
+        frozen_before_switch=frozen_before_switch,
+        freeze_hour=(None if after.first_freeze_hour is None
+                     else switch + after.first_freeze_hour),
+        freeze_label=after.first_freeze_label,
+        freeze_position=after.first_freeze_position,
+        hours_to_freeze=after.hours_to_freeze(),
+        flow_before=flow_before,
+        flow_after=flow_after,
+    )
 
 
 def min_intake_without_freeze(sim_params, model=ThermalSimulationLinear,
@@ -260,52 +386,147 @@ def min_intake_without_freeze(sim_params, model=ThermalSimulationLinear,
         trials            : list of (intake temperature (°C), froze), in
                             the order tried
     """
+    def make_sim(T_intake, conditions):
+        return model(**dict(sim_params, T_intake=T_intake + KELVIN),
+                     weather=conditions)
+
+    result = _lowest_without_freeze(
+        make_sim, T_low, T_high, max_high=100.0, name="intake", unit="°C",
+        T_air=T_air, wind_speed=wind_speed, months=months,
+        tolerance=tolerance, weather=weather, verbose=verbose)
+    return dict(T_intake_min=result.pop("lowest"),
+                T_intake_freezing=result.pop("highest_freezing"), **result)
+
+
+def min_heating_without_freeze(sim_params, model=ThermalSimulationLinear,
+                               T_intake=0, T_air=-45.0, wind_speed=72.0,
+                               months=6, heating_low=0.0, heating_high=20.0,
+                               max_heating=1000.0, tolerance=1e-3,
+                               weather=None, verbose=True):
+    """
+    Lowest constant heating power (W/m) for which the water never reaches
+    0 °C during `months` months with the intake water at T_intake (°C), the
+    air at T_air (°C) and the wind at wind_speed (km/h) at every hour (the
+    calendar of the first `months` months of the weather data is used).
+
+    Same bisection as min_intake_without_freeze(), on the heating instead of
+    the intake temperature: more heating gives warmer water everywhere
+    along the pipe, so the water freezes below some heating power and never
+    above it.
+
+    sim_params   : parameters of `model` (dict, e.g. buried or above
+                   ground); T_intake and heating are set here and the
+                   weather is given separately
+    model        : simulation class, ThermalSimulationLinear (default) or
+                   ThermalSimulation (much slower)
+    T_intake     : constant intake temperature (°C)
+    heating_low  : starting lower bound (W/m, >= 0); the water must freeze
+                   with it
+    heating_high : starting upper bound (W/m); raised until the water does
+                   not freeze
+    max_heating  : the search stops with an error if the upper bound would
+                   have to go above this (W/m)
+    tolerance    : width of the final bracket (W/m)
+    weather      : optional WeatherData (for its calendar of hours), loaded
+                   from the default file if omitted; it is not modified
+    verbose      : print every trial
+
+    Returns a dict:
+        heating_min       : lowest heating tried without any freeze (W/m):
+                            the answer, at most `tolerance` above the exact
+                            limit
+        heating_freezing  : highest heating tried with a freeze (W/m)
+        min_water_temperature : lowest water temperature recorded with
+                            heating_min (°C), and min_position, its
+                            distance from the inlet (m)
+        trials            : list of (heating (W/m), froze), in the order
+                            tried
+    """
+    def make_sim(heating, conditions):
+        return model(**dict(sim_params, T_intake=T_intake + KELVIN,
+                            heating=heating),
+                     weather=conditions)
+
+    result = _lowest_without_freeze(
+        make_sim, heating_low, heating_high, max_high=max_heating,
+        name="heating", unit="W/m", T_air=T_air, wind_speed=wind_speed,
+        months=months, tolerance=tolerance, weather=weather, verbose=verbose)
+    return dict(heating_min=result.pop("lowest"),
+                heating_freezing=result.pop("highest_freezing"), **result)
+
+
+def _lowest_without_freeze(make_sim, low, high, max_high, name, unit, T_air,
+                           wind_speed, months, tolerance, weather, verbose):
+    """
+    Bisection shared by min_intake_without_freeze() and
+    min_heating_without_freeze(): lowest value of one simulation parameter
+    for which the water never reaches 0 °C during `months` months with the
+    air at T_air (°C) and the wind at wind_speed (km/h) at every hour.
+    The water must freeze less as the value increases.
+
+    make_sim(value, conditions) returns the simulation (not run yet) with
+    that value of the parameter and the weather `conditions`. Each trial is
+    run with exact_freeze=True: a trial that freezes stops at the freeze, a
+    trial that does not freeze runs over the whole period.
+
+    low      : starting lower bound; the water must freeze with it
+    high     : starting upper bound; raised until the water does not freeze
+    max_high : error if the upper bound would have to go above this
+    name, unit : name and unit of the parameter, for the messages
+
+    Returns a dict:
+        lowest            : lowest value tried without any freeze
+        highest_freezing  : highest value tried with a freeze
+        min_water_temperature, min_position, trials : see
+                            min_intake_without_freeze()
+    """
     if weather is None:
         weather = WeatherData()
     conditions = weather.first_months(months).with_values(
         **{"Temp": T_air, "Wind Spd": wind_speed})
     trials = []
 
-    def trial(T_intake):
-        """Simulate with a constant intake (°C): (froze, simulation)."""
+    def trial(value):
+        """Simulate with this value of the parameter: (froze, simulation)."""
         start = time.perf_counter()
-        sim = model(**dict(sim_params, T_intake=T_intake + KELVIN),
-                    weather=conditions)
+        sim = make_sim(value, conditions)
         sim.run(verbose=False, exact_freeze=True)
         froze = sim.first_freeze_hour is not None
-        trials.append((T_intake, froze))
+        trials.append((value, froze))
         if verbose:
             outcome = (f"0 °C at {sim.first_freeze_label}, "
                        f"{sim.first_freeze_position:.1f} m from the inlet"
                        if froze else f"no freeze in {months} months")
-            print(f"intake {T_intake:9.5f} °C: {outcome} "
+            print(f"{name} {value:9.5f} {unit}: {outcome} "
                   f"({time.perf_counter() - start:.1f} s)", flush=True)
         return froze, sim
 
-    if not trial(T_low)[0]:
-        raise ValueError(f"no freeze with an intake at T_low = {T_low} °C: "
-                         f"give a lower T_low")
-    froze, sim_high = trial(T_high)
+    if not trial(low)[0]:
+        raise ValueError(f"the water does not freeze with {name} = "
+                         f"{low:g} {unit}: the starting lower bound must "
+                         f"give a freeze")
+    froze, sim_high = trial(high)
     while froze:   # widen the bracket upwards
-        T_low, T_high = T_high, T_high + 2.0 * (T_high - T_low)
-        if T_high > 100.0:
-            raise ValueError("the water freezes even with an intake at "
-                             "100 °C")
-        froze, sim_high = trial(T_high)
+        low, high = high, high + 2.0 * (high - low)
+        if high > max_high:
+            raise ValueError(f"the water still freezes with {name} = "
+                             f"{low:g} {unit}, and the search is limited to "
+                             f"{max_high:g} {unit}")
+        froze, sim_high = trial(high)
 
-    while T_high - T_low > tolerance:
-        T_mid = 0.5 * (T_low + T_high)
-        froze, sim = trial(T_mid)
+    while high - low > tolerance:
+        mid = 0.5 * (low + high)
+        froze, sim = trial(mid)
         if froze:
-            T_low = T_mid
+            low = mid
         else:
-            T_high, sim_high = T_mid, sim
+            high, sim_high = mid, sim
 
     coldest = np.unravel_index(np.argmin(sim_high.temperatures),
                                sim_high.temperatures.shape)
     return dict(
-        T_intake_min=T_high,
-        T_intake_freezing=T_low,
+        lowest=high,
+        highest_freezing=low,
         min_water_temperature=float(sim_high.temperatures[coldest]) - KELVIN,
         min_position=float(sim_high.L[:coldest[1]].sum()),
         trials=trials,
@@ -334,10 +555,10 @@ if __name__ == "__main__":
         emissivity=0.22,
         flow_rate=950.0,
         heating=None,   # W/m (intake drop cases only)
-        above_ground=True,
+        above_ground=False,
     )
     weather = WeatherData()   # loaded once for both studies
-
+    #print(run_cold_intake_drop(params))
     # print("Intake 10 °C -> 0.1 °C, no heating")
     # print_summary(run_intake_drop_cases(5, params, weather=weather))
 
@@ -347,9 +568,21 @@ if __name__ == "__main__":
     # print("Air at -45 °C, intake 10 °C -> 0.1 °C after the first year")
     # print(run_cold_intake_drop(params, weather=weather, exact_freeze=True))
 
-    print("Lowest intake without freeze, 6 months at -45 °C and 72 km/h")
-    limit = min_intake_without_freeze(params, weather=weather)
-    print(f"T_intake_min = {limit['T_intake_min']:.4f} °C "
-          f"(freezes at {limit['T_intake_freezing']:.4f} °C), coldest water "
-          f"{limit['min_water_temperature']:.4f} °C at "
-          f"{limit['min_position']:.1f} m")
+    # print("Air at -45 °C, intake at 1.82 °C, flow rate halved after the "
+    #       "first year")
+    print(run_cold_flow_drop(params, weather=weather))
+
+    # print("Lowest intake without freeze, 6 months at -45 °C and 72 km/h")
+    # limit = min_intake_without_freeze(params, weather=weather)
+    # print(f"T_intake_min = {limit['T_intake_min']:.4f} °C "
+    #       f"(freezes at {limit['T_intake_freezing']:.4f} °C), coldest water "
+    #       f"{limit['min_water_temperature']:.4f} °C at "
+    #       f"{limit['min_position']:.1f} m")
+
+    # print("Lowest heating without freeze, intake at 0.1 °C, "
+    #       "6 months at -45 °C and 72 km/h")
+    # limit = min_heating_without_freeze(params, weather=weather)
+    # print(f"heating_min = {limit['heating_min']:.4f} W/m "
+    #       f"(freezes at {limit['heating_freezing']:.4f} W/m), coldest water "
+    #       f"{limit['min_water_temperature']:.4f} °C at "
+    #       f"{limit['min_position']:.1f} m")

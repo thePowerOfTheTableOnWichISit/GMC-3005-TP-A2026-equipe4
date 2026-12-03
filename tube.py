@@ -14,13 +14,20 @@ class Tube:
 
     Parameters
     ----------
-    total_length      : total length of the tube (m)
-    section_length    : length of each section (m). If total_length is not a
-                        multiple of it, the last section is shorter.
+    total_length      : total length of the tube (m). If it is not a multiple
+                        of section_length, length is added at the outlet up
+                        to the next multiple, so that all the sections have
+                        the same length (e.g. 5300 m in sections of 1.5 m:
+                        3534 sections, 5301 m). self.total_length is that
+                        length, self.added_length the length added.
+    section_length    : length of each section (m)
     k_pipe            : thermal conductivity of the pipe (W/m.K)
     pipe_thickness    : pipe wall thickness (m)
     pipe_diameter     : pipe inner diameter (m)
-    k_iso             : thermal conductivity of the insulation (W/m.K)
+    k_iso             : thermal conductivity of the insulation (W/m.K): one
+                        value for every section, or one value per section
+                        (array of section_count() values, from the inlet),
+                        e.g. to damage the insulation on a few sections
     iso_thickness     : insulation thickness (m)
     k_jacket          : thermal conductivity of the jacket (W/m.K)
     jacket_thickness  : jacket thickness (m)
@@ -32,18 +39,23 @@ class Tube:
                  k_iso, iso_thickness,
                  k_jacket, jacket_thickness,
                  water_temperature=None):
-        self.total_length = float(total_length)
+        if float(total_length) <= 0 or float(section_length) <= 0:
+            raise ValueError("total_length and section_length must be > 0")
         self.section_length = float(section_length)
+        # Rounded up to a whole number of sections (see section_lengths()).
+        self.total_length = self.rounded_length(total_length, section_length)
+        self.added_length = self.total_length - float(total_length)
         self.k_pipe = float(k_pipe)
         self.pipe_thickness = float(pipe_thickness)
         self.pipe_diameter = float(pipe_diameter)
-        self.k_iso = float(k_iso)
         self.iso_thickness = float(iso_thickness)
         self.k_jacket = float(k_jacket)
         self.jacket_thickness = float(jacket_thickness)
 
-        if self.total_length <= 0 or self.section_length <= 0:
-            raise ValueError("total_length and section_length must be > 0")
+        # Insulation conductivity of every section (W/m.K).
+        self.k_iso = self._per_section(
+            k_iso, self.section_count(self.total_length, self.section_length),
+            "k_iso")
 
         self.sections = self._build_sections(water_temperature)
 
@@ -73,28 +85,72 @@ class Tube:
     def r_tuyau(self, L):
         return self._r_cyl(self.r_pipe_in, self.r_pipe_out, self.k_pipe, L)
 
-    def r_iso(self, L):
-        return self._r_cyl(self.r_pipe_out, self.r_iso_out, self.k_iso, L)
+    def r_iso(self, L, k_iso):
+        """Insulation of a section of length L and conductivity k_iso."""
+        return self._r_cyl(self.r_pipe_out, self.r_iso_out, k_iso, L)
 
     def r_jacket(self, L):
         return self._r_cyl(self.r_iso_out, self.r_jacket_out, self.k_jacket, L)
 
     # -------------------------------------------------------------- sections
-    def _section_lengths(self):
-        n_full = int(self.total_length // self.section_length)
-        remainder = self.total_length - n_full * self.section_length
-        lengths = [self.section_length] * n_full
-        if remainder > 1e-9 * self.section_length:
-            lengths.append(remainder)
-        return lengths
+    @classmethod
+    def section_lengths(cls, total_length, section_length):
+        """
+        Length (m) of every section of a tube of total_length split into
+        sections of section_length, from the inlet: all equal to
+        section_length, the tube being lengthened at the outlet up to a
+        whole number of sections if needed (see rounded_length()).
+        """
+        n_sections = cls.section_count(total_length, section_length)
+        return np.full(n_sections, float(section_length))
+
+    @staticmethod
+    def section_count(total_length, section_length):
+        """
+        Number of sections, i.e. the length of a per-section k_iso:
+        total_length / section_length rounded up (a remainder below 1e-9 of
+        a section, from rounding, does not add a section).
+        """
+        ratio = float(total_length) / float(section_length)
+        return max(1, math.ceil(ratio - 1e-9))
+
+    @classmethod
+    def rounded_length(cls, total_length, section_length):
+        """
+        Length of the tube (m): total_length rounded up to a whole number
+        of sections of section_length, e.g. 5300 m -> 5301 m in sections
+        of 1.5 m.
+        """
+        return cls.section_count(total_length, section_length) * float(
+            section_length)
+
+    @staticmethod
+    def _per_section(values, n_sections, name):
+        """
+        Value of every section, as an array of n_sections values > 0, from
+        one value or from an array of one value per section. `name` is the
+        parameter name, for the error messages.
+        """
+        values = np.array(values, dtype=float)   # copy
+        if values.ndim == 0:
+            values = np.full(n_sections, float(values))
+        elif values.shape != (n_sections,):
+            raise ValueError(
+                f"{name} must be one value or one value per section "
+                f"({n_sections} values, see section_count()), got an array "
+                f"of shape {values.shape}")
+        if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
+            raise ValueError(f"{name} must be finite and > 0")
+        return values
 
     def _build_sections(self, water_temperature):
         sections = []
-        for L in self._section_lengths():
+        lengths = self.section_lengths(self.total_length, self.section_length)
+        for L, k_iso in zip(lengths, self.k_iso):
             water = Water(water_temperature) if water_temperature is not None else None
             sections.append(TubeSection(
                 r_tuyau=self.r_tuyau(L),
-                r_iso=self.r_iso(L),
+                r_iso=self.r_iso(L, k_iso),
                 r_jacket=self.r_jacket(L),
                 L=L,
                 water=water,

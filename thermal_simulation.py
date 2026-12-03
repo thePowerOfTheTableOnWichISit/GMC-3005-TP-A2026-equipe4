@@ -6,6 +6,7 @@ import numpy as np
 
 from air import Air
 from draw_data import plot_temperature_map
+from ice import Ice
 from tube import Tube
 from water import Water
 from weather_data import WeatherData
@@ -54,14 +55,54 @@ class ThermalSimulation:
     Rconva is the stronger of forced (wind) and natural convection, i.e. the
     smallest resistance: see natural_convection_resistance().
 
+    Ice (ice=True, default). Each section holds a volume of ice
+    V_g = A_g L (A_g: ice_area, cross-section of ice, m^2), which stays in
+    its section (it does not move with the water). The ice forms from the
+    heat Q (J) lost below 0 °C:
+
+        V_g = Q / (rho_g L_f)
+
+    At every step, the water of each section first exchanges heat with the
+    outside as without ice (q1 dT above, with the same resistances). Then
+    the water and the ice of the section come to equilibrium (see
+    _ice_balance()):
+      - a section without ice whose water would end below Tf = 0 °C, with
+        its inner wall at or below 0 °C as well (see _ice_starts()): the
+        water stays at Tf and the heat it would lose below Tf,
+        Q = M cp (Tf - T), freezes V_g = Q / (rho_g L_f);
+      - a section with ice: the water and the ice stay at Tf. All the heat
+        the section loses freezes water (Q = -q1 dT with Teau = Tf), less
+        the heat the water entering the section brings above Tf, which
+        melts ice. If all the ice melts, the water warms with the rest.
+    While the water loses heat its inner wall is colder than the water, so
+    the ice starts when the water reaches 0 °C; with the heating on, the
+    wall can be warmer than the water, and no ice forms then.
+    The resistances do not depend on the ice (no resistance of the ice
+    layer, Rconvw of the whole cross-section). The fraction of a section
+    filled with ice is phi = A_g / (pi r1^2) = V_g / V (ice_fraction).
+    Hypotheses: no supercooling and no ice carried by the water (frazil);
+    the sensible heat of the ice is neglected (it stays at 0 °C); the
+    expansion of the water as it freezes is ignored (the extra water is
+    pushed out of the pipe); the flow rate stays constant, which is only
+    meaningful while phi is small: a section counts as blocked once
+    phi >= blockage_fraction (see run()). Once a section is full of ice
+    (phi = 1), the cooling of the ice is not modelled.
+
     Parameters
     ----------
-    total_length      : total length of the pipe (m)
+    total_length      : total length of the pipe (m), rounded up to a whole
+                        number of sections (see Tube): every section has
+                        the length section_length
     section_length    : length of one section (m)
     k_pipe            : thermal conductivity of the pipe (W/m.K)
     pipe_thickness    : pipe wall thickness (m)
     pipe_diameter     : pipe inner diameter (m)
-    k_iso             : thermal conductivity of the insulation (W/m.K)
+    k_iso             : thermal conductivity of the insulation (W/m.K): one
+                        value for the whole pipe, or one value per section
+                        (array of Tube.section_count(total_length,
+                        section_length) values, from the inlet), e.g. to
+                        damage the insulation on a few sections. Riso is
+                        then computed per section, like every resistance.
     iso_thickness     : insulation thickness (m)
     k_jacket          : thermal conductivity of the jacket (W/m.K)
     jacket_thickness  : jacket thickness (m)
@@ -89,6 +130,12 @@ class ThermalSimulation:
                         True: pipe in the air (see above).
     weather           : optional WeatherData (loaded from the default file
                         if omitted)
+    ice               : True (default): ice forms on the pipe wall (see
+                        above), with the properties of ice_property.json.
+                        False: no phase change, the water stays liquid
+                        below 0 °C (previous model).
+    blockage_fraction : phi at which a section counts as blocked by the ice
+                        (0 < . <= 1, default 0.5), see run()
     """
 
     def __init__(self, total_length, section_length,
@@ -97,7 +144,7 @@ class ThermalSimulation:
                  k_jacket, jacket_thickness,
                  burial_depth, k_soil, convection_length, emissivity,
                  T_intake, flow_rate, heating=None, above_ground=False,
-                 weather=None):
+                 weather=None, ice=True, blockage_fraction=0.5):
         # ---------------------------------------- hourly weather, flattened
         self.weather = weather if weather is not None else WeatherData()
         (self.hour_labels, self.air_temperatures,
@@ -189,6 +236,20 @@ class ThermalSimulation:
         self.dt = math.pi * r ** 2 * self.tube.section_length / self.flow_rate
         self.steps_per_hour = max(1, round(3600.0 / self.dt))
 
+        # ------------------------------------------------------------- ice
+        self.ice = bool(ice)
+        self.blockage_fraction = float(blockage_fraction)
+        if not 0.0 < self.blockage_fraction <= 1.0:
+            raise ValueError("blockage_fraction must be > 0 and <= 1")
+        self.pipe_area = math.pi * r ** 2        # pi r1^2 (m^2)
+        # A_g: cross-section of ice of each section (m^2), fixed to the
+        # wall (it does not move with the water).
+        self.ice_area = np.zeros(len(self.tube))
+        if self.ice:
+            # rho_g L_f L (J/m^2): heat released by 1 m^2 of A_g, i.e. by
+            # the ice volume A_g L of the section.
+            self._ice_latent = Ice.volumetric_latent_heat() * self.L
+
         # Temperature of the outer surface of each section (K): the ground
         # surface above the pipe, or the jacket above ground. See _step().
         self.T_surface = np.full(len(self.tube), self.air_temperatures[0])
@@ -201,25 +262,52 @@ class ThermalSimulation:
         # Water temperature [row, section] (K), filled by run(): one row at
         # the start of each hour (the first n_hour_rows rows), then, with
         # run(exact_freeze=True), one row per step of dT of the hour of the
-        # freeze, up to the freeze. record_times: time of each row.
+        # stop, up to the stop. record_times: time of each row.
+        # ice_fractions: phi [row, section] at the same times (ice model
+        # only, None otherwise).
         self.temperatures = None
+        self.ice_fractions = None
         self.n_hour_rows = None
         self.record_times = None
 
         # Hours at which the inlet temperature and the heating first change
-        # (None if constant), and the first recorded water temperature
-        # <= 0 °C from the first of these changes on (filled by run()). See
-        # hours_to_freeze().
+        # (None if constant), and, from the first of these changes on, the
+        # first freeze and the first blockage (filled by run(), see
+        # _reset_events() and hours_to_freeze()).
         self.intake_change_hour = self._first_change_hour(
             self.intake_temperatures)
         self.heating_change_hour = self._first_change_hour(
             self.hourly_heating)
-        self.first_freeze_hour = None       # index of the hour
-        self.first_freeze_step = None       # steps of dT into that hour
-        self.first_freeze_label = None      # "YYYY-MM-DD HH:00" (or HH:MM:SS)
-        self.first_freeze_time = None       # datetime of the freeze
-        self.first_freeze_section = None    # index of the section
-        self.first_freeze_position = None   # distance from the inlet (m)
+        self._reset_events()
+
+    # ----------------------------------------------------------------- events
+    # Events recorded by run(), from the first change of the inlet
+    # temperature or of the heating on (from the start if both are constant):
+    #   "freeze"   : ice model: first ice, i.e. the water and the inner wall
+    #                of a section at 0 °C (see _ice_starts()); without ice
+    #                model: first water at or below 0 °C
+    #   "blockage" : first section with phi >= blockage_fraction (ice model)
+    EVENTS = ("freeze", "blockage")
+
+    def _reset_events(self):
+        """
+        For each event (see EVENTS), all None until it happens:
+            first_<event>_hour     : index of the hour
+            first_<event>_step     : steps of dT into that hour
+            first_<event>_label    : "YYYY-MM-DD HH:00" (or HH:MM:SS)
+            first_<event>_time     : datetime
+            first_<event>_section  : index of the section (closest to the
+                                     inlet)
+            first_<event>_position : distance from the inlet (m)
+            <event>_temperatures   : water temperature of every section (K)
+            <event>_ice_fractions  : phi of every section (ice model)
+        """
+        for event in self.EVENTS:
+            for name in ("hour", "step", "label", "time", "section",
+                         "position"):
+                setattr(self, f"first_{event}_{name}", None)
+            setattr(self, f"{event}_temperatures", None)
+            setattr(self, f"{event}_ice_fractions", None)
 
     # ------------------------------------------------------- hourly inputs
     @staticmethod
@@ -352,6 +440,95 @@ class ThermalSimulation:
         prandtl = mu_water * cp_water / k_water
         nusselt = self.water_nusselt(reynolds, prandtl)
         return 1.0 / (nusselt * k_water * math.pi * self.L)
+
+    def water_resistance(self, T_water, T_air, wind_speed, r_conv_air):
+        """
+        Rconvw of every section (K/W), for the water temperatures T_water:
+        forced convection, with the water properties at Teau (see
+        water_convection_resistance()). T_air, wind_speed and r_conv_air
+        (conditions of the hour, see _step()) are not used here, but by the
+        water at rest (natural convection, see ThermalSimulationStagnant).
+        """
+        k_water, mu, cp, v = self.water_properties(T_water)
+        return self.water_convection_resistance(k_water, mu, cp, v)
+
+    # -------------------------------------------------------------------- ice
+    @property
+    def ice_fraction(self):
+        """
+        phi = A_g / (pi r1^2): fraction of the cross-section of every
+        section filled with ice (0: no ice, 1: full of ice).
+        """
+        return self.ice_area / self.pipe_area
+
+    def _ice_balance(self, T_water, ice_area, capacity, T_wall, iced):
+        """
+        Equilibrium of the water and the ice of every section, after the
+        heat exchange of a step (V_g = Q / (rho_g L_f), see the class doc).
+
+        T_water  : water temperature after the exchange (K), possibly below
+                   Tf in a section with ice or where ice starts
+        ice_area : A_g before the equilibrium (m^2)
+        capacity : M cp of the water of every section (J/K)
+        T_wall   : inner wall temperature for T_water (K), for the start of
+                   the ice (_ice_starts())
+        iced     : sections with ice before the step
+
+        In the sections with ice or where ice starts, the enthalpy
+        H = M cp (T - Tf) - rho_g L_f V_g (J, latent heat of the ice
+        counted negative) gives
+
+            H >= 0 : no ice,  T = Tf + H / (M cp)
+            H <  0 : T = Tf,  V_g = -H / (rho_g L_f)   (at most the section)
+
+        The other sections are not changed. Returns (T_water, ice_area).
+        """
+        active = iced | self._ice_starts(T_water, T_wall)
+        if not active.any():
+            return T_water, ice_area
+        enthalpy = (capacity * (T_water - FREEZING_POINT)
+                    - self._ice_latent * ice_area)
+        new_ice = np.clip(-enthalpy / self._ice_latent, 0.0, self.pipe_area)
+        new_T = FREEZING_POINT + np.maximum(enthalpy, 0.0) / capacity
+        return (np.where(active, new_T, T_water),
+                np.where(active, new_ice, ice_area))
+
+    @staticmethod
+    def _ice_starts(T_water, T_wall):
+        """
+        Sections without ice where ice starts to form (boolean array): the
+        water (T_water, K) and the inner wall of the pipe (T_wall, K) both
+        at or below 0 °C.
+        """
+        return (T_water <= FREEZING_POINT) & (T_wall <= FREEZING_POINT)
+
+    def _frozen_sections(self, T_water, T_air, wind_speed, r_conv_air):
+        """
+        Sections where the water is frozen (boolean array), for the water
+        temperatures T_water (K) and the current ice:
+
+        ice model : sections with ice, or whose water and inner wall are at
+                    or below 0 °C (ice forms there, see _ice_starts()):
+                    Twall = Teau + q1 Rconvw
+        no ice    : sections where the water is at or below 0 °C
+
+        T_air, wind_speed and r_conv_air: conditions of the hour (see
+        _step()).
+        """
+        if not self.ice:
+            return T_water <= FREEZING_POINT
+        r_conv_water = self.water_resistance(T_water, T_air, wind_speed,
+                                             r_conv_air)
+        if self.above_ground:
+            T_surface = self.jacket_temperature(T_water, r_conv_water, T_air,
+                                                wind_speed)
+        else:
+            T_surface = self.T_surface
+        r1, r2, _ = self.resistances(r_conv_water, T_surface, T_air,
+                                     wind_speed, r_conv_air)
+        q1 = self.heat_to_water(T_water, T_air, r1, r2)
+        wall = T_water + q1 * r_conv_water
+        return (self.ice_area > 0.0) | self._ice_starts(T_water, wall)
 
     def soil_resistance(self, L):
         """
@@ -512,7 +689,7 @@ class ThermalSimulation:
             R1 = Rtuyau + Rconvw                     (water -> heater)
             R2 = Rsurface + Rsoil + Rjacket + Riso   (heater -> air)
         Rsoil = 0 above ground. r_conv_water: Rconvw of every section, see
-        water_convection_resistance().
+        water_resistance().
         """
         r_surface = self.surface_resistance(T_surface, T_air, wind_speed,
                                             r_conv_air)
@@ -559,6 +736,11 @@ class ThermalSimulation:
         resulting temperature of section n is written to section n+1 of the
         next tube and the inlet section gets T_intake (inlet temperature of
         the current hour). The tubes then swap.
+
+        Ice model: after the heat exchange, the water and the ice of every
+        section come to equilibrium (_ice_balance(): V_g = Q / (rho_g L_f),
+        see the class doc), then the water moves on. The ice stays in its
+        section.
         """
         T_water = self.tube.get_temperatures()
 
@@ -573,9 +755,16 @@ class ThermalSimulation:
                                              T_air, wind_speed, r_conv_air)
         q1 = self.heat_to_water(T_water, T_air, r1, r2)   # W into the water
 
-        energy = self.volume * cp * T_water / v           # J
-        new_energy = energy + q1 * self.dt                # heat gained during dT
-        new_T_water = new_energy * v / (self.volume * cp)
+        capacity = self.volume * cp / v                    # M cp (J/K)
+        new_T_water = T_water + q1 * self.dt / capacity    # heat gained in dT
+        if self.ice:
+            # Inner wall for the new water temperature,
+            # Twall = T + Rconvw/Rt (T_eq - T), T_eq = Tair + q R2.
+            T_eq = T_air + self.q_heating * r2
+            wall = new_T_water + r_conv_water / (r1 + r2) * (T_eq - new_T_water)
+            new_T_water, self.ice_area = self._ice_balance(
+                new_T_water, self.ice_area, capacity, wall,
+                self.ice_area > 0.0)
 
         # Surface temperature: the temperature drop across Rsurface carrying
         # the heat that goes to the air (heater power minus what went into
@@ -602,68 +791,109 @@ class ThermalSimulation:
         for _ in range(self.steps_per_hour):
             self._step(T_air, wind_speed, r_conv_air, T_intake)
 
-    def _simulate_hour_to_freeze(self, T_air, wind_speed, r_conv_air,
-                                 T_intake, out):
-        """
-        Simulate one hour like _simulate_hour(), checking the water after
-        every step of dT. Returns the number k (1 .. steps_per_hour) of the
-        first step after which a section is at or below 0 °C, the state of
-        the simulation being the one after that step (the rest of the hour
-        is not simulated), or None if the water stays above 0 °C.
+    def _blocked_sections(self, ice_area):
+        """Sections with phi >= blockage_fraction (boolean array)."""
+        return ice_area >= self.blockage_fraction * self.pipe_area
 
-        out : [steps_per_hour, section] array; out[i] receives the water
-              temperatures after step i + 1, for every step simulated.
+    def _simulate_hour_events(self, T_air, wind_speed, r_conv_air, T_intake,
+                              out, out_ice, find_freeze, find_blockage,
+                              stop_at):
         """
+        Simulate one hour like _simulate_hour(), checking the state after
+        every step of dT for the events searched (find_freeze,
+        find_blockage, see EVENTS). The steps stop after the step of the
+        event `stop_at` if it happens (the rest of the hour is not
+        simulated, the state of the simulation being the one after that
+        step); otherwise the whole hour is simulated.
+
+        out     : [steps_per_hour, section] array; out[i] receives the water
+                  temperatures after step i + 1, for every step simulated
+        out_ice : same for phi (None without ice model)
+
+        Returns {event: (k, sections, T_water, phi)} for the events found:
+        k (1 .. steps_per_hour) the first step after which it happened,
+        `sections` the boolean array of the sections concerned, and the
+        water temperatures and phi (None without ice) after that step.
+        """
+        events = {}
         for k in range(1, self.steps_per_hour + 1):
             self._step(T_air, wind_speed, r_conv_air, T_intake)
             T_water = self._current_temperatures()
+            phi = self.ice_fraction if self.ice else None
             out[k - 1] = T_water
-            if T_water.min() <= FREEZING_POINT:
-                return k
-        return None
+            if out_ice is not None:
+                out_ice[k - 1] = phi
+            if find_freeze and "freeze" not in events:
+                frozen = self._frozen_sections(T_water, T_air, wind_speed,
+                                               r_conv_air)
+                if frozen.any():
+                    events["freeze"] = (k, frozen, T_water.copy(), phi)
+            if find_blockage and "blockage" not in events:
+                blocked = self._blocked_sections(self.ice_area)
+                if blocked.any():
+                    events["blockage"] = (k, blocked, T_water.copy(), phi)
+            if stop_at in events:
+                break
+        return events
 
-    def run(self, verbose=True, exact_freeze=False):
+    def run(self, verbose=True, exact_freeze=False, stop_at="freeze"):
         """
         Run the simulation over every hour of the weather data.
 
         Returns the [row, section] matrix of water temperatures (K),
         `temperatures`: one row at the first step of each hour (the first
         n_hour_rows rows), followed, with exact_freeze, by one row after
-        every step of dT of the hour of the freeze, the last row being the
-        water at the freeze. record_times gives the time of each row.
+        every step of dT of the hour of the stop, the last row being the
+        water at the stop. record_times gives the time of each row, and
+        ice_fractions phi at the same times (ice model).
 
-        Also records when, from the first change of the inlet temperature
-        or of the heating on (from the start if both are constant), the
-        water of a section first is at or below 0 °C: first_freeze_hour,
-        first_freeze_step, first_freeze_label, first_freeze_section and
-        first_freeze_position (all None if the water never reaches 0 °C).
-        See hours_to_freeze().
+        Also records, from the first change of the inlet temperature or of
+        the heating on (from the start if both are constant):
+          - the freeze: first ice in a section, i.e. its water and inner
+            wall at 0 °C (without ice model: first water at or below 0 °C):
+            first_freeze_hour, first_freeze_step, first_freeze_label,
+            first_freeze_section and first_freeze_position, and the water
+            at that time, freeze_temperatures and freeze_ice_fractions
+          - the blockage (ice model): first section with
+            phi >= blockage_fraction, the same attributes with "blockage"
+          (all None if it does not happen). See hours_to_freeze() and
+          hours_to_blockage().
 
         exact_freeze : False (default): the water is checked at the start
                        of every hour only (the recorded temperatures), and
                        the whole weather data is simulated.
                        True: the water is also checked at the end of every
-                       hour. When it has reached 0 °C during an hour, that
-                       hour is simulated again from its start in single
-                       steps of dT, checking the water after every step
-                       (see _simulate_hour_to_freeze()), which gives the
-                       step at which it reaches 0 °C. Every step of that
-                       hour is recorded in `temperatures`, after the start
-                       of the hour. The simulation then stops there:
-                       `temperatures` holds the hours up to the hour of the
-                       freeze and the steps of that hour up to the freeze,
-                       and the state of the simulation (the Tube) is the
-                       one at the freeze.
+                       hour. When an event has happened during an hour,
+                       that hour is simulated again from its start in
+                       single steps of dT, checking the water after every
+                       step (see _simulate_hour_events()), which gives the
+                       step of the event. The simulation stops at the event
+                       `stop_at`: `temperatures` holds the hours up to the
+                       hour of the stop and the steps of that hour up to
+                       the stop, and the state of the simulation (the Tube,
+                       the ice) is the one at the stop.
+        stop_at      : with exact_freeze, event at which the simulation
+                       stops: "freeze" (default, first ice) or "blockage"
+                       (ice model: the simulation goes on through the ice
+                       until a section is blocked; the times of both
+                       events are exact)
         """
+        if stop_at not in self.EVENTS:
+            raise ValueError(f"stop_at must be one of {self.EVENTS}")
+        if stop_at == "blockage" and not self.ice:
+            raise ValueError("stop_at='blockage' needs the ice model "
+                             "(ice=True)")
         n_hours = len(self.air_temperatures)
-        # exact_freeze: room for the steps of dT of the hour of the freeze,
+        # exact_freeze: room for the steps of dT of the hour of the stop,
         # after the row of the start of that hour.
         extra_rows = self.steps_per_hour if exact_freeze else 0
-        self.temperatures = np.empty((n_hours + extra_rows, len(self.tube)),
+        n_rows = n_hours + extra_rows
+        self.temperatures = np.empty((n_rows, len(self.tube)),
                                      dtype=self.TEMPERATURE_DTYPE)
-        self.first_freeze_hour = self.first_freeze_step = None
-        self.first_freeze_label = self.first_freeze_time = None
-        self.first_freeze_section = self.first_freeze_position = None
+        self.ice_fractions = (np.empty((n_rows, len(self.tube)),
+                                       dtype=np.float32)
+                              if self.ice else None)
+        self._reset_events()
         freeze_search_start = self._freeze_search_start()
         if self.above_ground:
             # Rconva depends on Tjacket: computed during the simulation.
@@ -675,7 +905,11 @@ class ThermalSimulation:
                                                        self.wind_speeds)
         self.nusselt_out_of_range_hours = []
         if verbose:
-            print(f"{len(self.tube)} sections, dT = {self.dt:.2f} s, "
+            added = (f" ({self.tube.added_length:g} m added at the outlet "
+                     f"for sections of equal length)"
+                     if self.tube.added_length > 0 else "")
+            print(f"{len(self.tube)} sections, {self.tube.total_length:g} m"
+                  f"{added}, dT = {self.dt:.2f} s, "
                   f"{self.steps_per_hour} steps/hour, {n_hours} hours, "
                   f"{'above ground' if self.above_ground else 'buried'}")
 
@@ -687,38 +921,59 @@ class ThermalSimulation:
         start = time.perf_counter()
         month_start = start
         stop = False
+        stop_step = 0     # steps of dT into the last hour at the stop
         for h in range(n_hours):
             T_now = self._current_temperatures()
             self.temperatures[h] = T_now
-            searching = (self.first_freeze_hour is None
-                         and h >= freeze_search_start)
-            if searching:
-                self._record_freeze(h, T_now)   # at the start of the hour
-                searching = self.first_freeze_hour is None
-            # exact_freeze: stop as soon as the water is at 0 °C (here, if
-            # it already was at the inlet temperature or heating change).
-            stop = exact_freeze and self.first_freeze_hour is not None
+            if self.ice:
+                self.ice_fractions[h] = self.ice_fraction
+
+            # Conditions of the hour.
+            if conv_air is None:
+                r_conv_air = None
+            else:
+                with np.errstate(divide="ignore"):
+                    r_conv_air = 1.0 / (conv_air[h] * self.L)  # inf: no wind
+            self._set_hour_heating(h)
+            hour_inputs = (self.air_temperatures[h], self.wind_speeds[h],
+                           r_conv_air, self.intake_temperatures[h])
+
+            # Events at the start of the hour.
+            searching = h >= freeze_search_start
+            if searching and self.first_freeze_hour is None:
+                frozen = self._frozen_sections(T_now, *hour_inputs[:3])
+                if frozen.any():
+                    self._record_event("freeze", h, 0, frozen, T_now)
+            if searching and self.ice and self.first_blockage_hour is None:
+                blocked = self._blocked_sections(self.ice_area)
+                if blocked.any():
+                    self._record_event("blockage", h, 0, blocked, T_now)
+            # exact_freeze: stop as soon as the event stop_at happens (here,
+            # if it already had at the inlet temperature or heating change).
+            stop = (exact_freeze
+                    and getattr(self, f"first_{stop_at}_hour") is not None)
 
             if not stop:
                 self._re_pr_out_of_range = False
-                if conv_air is None:
-                    r_conv_air = None
-                else:
-                    with np.errstate(divide="ignore"):
-                        r_conv_air = 1.0 / (conv_air[h] * self.L)  # inf: no wind
-                self._set_hour_heating(h)
-                hour_inputs = (self.air_temperatures[h], self.wind_speeds[h],
-                               r_conv_air, self.intake_temperatures[h])
-                if exact_freeze and searching:
-                    # Steps of the hour recorded after its first row.
-                    step_rows = self.temperatures[h + 1:
-                                                  h + 1 + self.steps_per_hour]
-                    step = self._simulate_hour_to_freeze(*hour_inputs,
-                                                         step_rows)
-                    if step is not None:
-                        self._record_freeze(h, self._current_temperatures(),
-                                            step)
-                        stop = True
+                find_freeze = (exact_freeze and searching
+                               and self.first_freeze_hour is None)
+                find_blockage = (exact_freeze and searching
+                                 and stop_at == "blockage"
+                                 and self.first_blockage_hour is None)
+                if find_freeze or find_blockage:
+                    # Steps of the hour recorded after its first row (they
+                    # are overwritten by the next hours if it goes on).
+                    rows = slice(h + 1, h + 1 + self.steps_per_hour)
+                    events = self._simulate_hour_events(
+                        *hour_inputs, self.temperatures[rows],
+                        None if self.ice_fractions is None
+                        else self.ice_fractions[rows],
+                        find_freeze, find_blockage, stop_at)
+                    for event, (step, sections, T_event, phi) in events.items():
+                        self._record_event(event, h, step, sections, T_event,
+                                           phi)
+                    if stop_at in events:
+                        stop, stop_step = True, events[stop_at][0]
                 else:
                     self._simulate_hour(*hour_inputs)
                 if self._re_pr_out_of_range:
@@ -726,8 +981,10 @@ class ThermalSimulation:
 
             if stop:
                 if verbose:
-                    print(f"Water at 0 °C at {self.first_freeze_label}: "
-                          f"simulation stopped "
+                    what = {"freeze": ("Ice" if self.ice else "Water at 0 °C"),
+                            "blockage": "Blockage"}[stop_at]
+                    label = getattr(self, f"first_{stop_at}_label")
+                    print(f"{what} at {label}: simulation stopped "
                           f"(total {time.perf_counter() - start:.1f} s)",
                           flush=True)
                 break
@@ -741,15 +998,18 @@ class ThermalSimulation:
                       f"{n_months - months_done} month(s) left", flush=True)
                 month_start = now
 
-        # Keep the rows filled: the hours simulated and, after a stop at
-        # the freeze, the steps of dT of the hour of the freeze.
+        # Keep the rows filled: the hours simulated and, after a stop, the
+        # steps of dT of the hour of the stop.
         if stop:
             self.n_hour_rows = h + 1
-            n_step_rows = self.first_freeze_step
+            n_step_rows = stop_step
         else:
             self.n_hour_rows = n_hours
             n_step_rows = 0
-        self.temperatures = self.temperatures[:self.n_hour_rows + n_step_rows]
+        n_rows = self.n_hour_rows + n_step_rows
+        self.temperatures = self.temperatures[:n_rows]
+        if self.ice:
+            self.ice_fractions = self.ice_fractions[:n_rows]
         self.record_times = self._record_times(self.n_hour_rows, n_step_rows)
 
         if verbose and self.nusselt_out_of_range_hours:
@@ -767,12 +1027,21 @@ class ThermalSimulation:
                                             ("heating", self.heating_change_hour))
                     if hour == change)
                 reference = f"the {changed} change ({self.hour_labels[change]})"
+            what = "ice" if self.ice else "0 °C"
             if self.first_freeze_hour is None:
-                print(f"The water never reaches 0 °C after {reference}.")
+                print(f"No {what} after {reference}.")
             else:
-                print(f"First 0 °C: {self.first_freeze_label}, "
+                print(f"First {what}: {self.first_freeze_label}, "
                       f"{self.first_freeze_position:.1f} m from the inlet, "
                       f"{self.hours_to_freeze():g} h after {reference}.")
+            if self.ice and self.first_blockage_hour is not None:
+                print(f"First blockage (phi >= {self.blockage_fraction:g}): "
+                      f"{self.first_blockage_label}, "
+                      f"{self.first_blockage_position:.1f} m from the inlet, "
+                      f"{self.hours_to_blockage():g} h after {reference}.")
+            elif self.ice and self.first_freeze_hour is not None:
+                print(f"No blockage (largest phi "
+                      f"{float(self.ice_fraction.max()):.3f} at the end).")
         return self.temperatures
 
     # ------------------------------------------------------- first 0 °C
@@ -792,25 +1061,28 @@ class ThermalSimulation:
         """First hour searched for 0 °C: change_hour, or 0 if none."""
         return 0 if self.change_hour is None else self.change_hour
 
-    def _record_freeze(self, h, T_water, step=0):
+    def _record_event(self, event, h, step, sections, T_water, phi=None):
         """
-        Record the freeze if the water of a section is at or below 0 °C in
-        T_water, the state `step` steps of dT after the start of hour h.
+        Record the event (see EVENTS) of the sections `sections` (boolean
+        array, at least one True), in the state `step` steps of dT after
+        the start of hour h, with the water temperatures T_water and phi
+        (None: the current ice_fraction).
         """
-        frozen = np.flatnonzero(T_water <= FREEZING_POINT)
-        if frozen.size:
-            section = int(frozen[0])          # closest to the inlet
-            self.first_freeze_hour = h
-            self.first_freeze_step = step
-            self.first_freeze_time = (
-                datetime.strptime(self.hour_labels[h], "%Y-%m-%d %H:%M")
+        section = int(np.flatnonzero(sections)[0])   # closest to the inlet
+        when = (datetime.strptime(self.hour_labels[h], "%Y-%m-%d %H:%M")
                 + timedelta(seconds=step * self.dt))
+        values = dict(
+            hour=h, step=step, time=when,
             # "YYYY-MM-DD HH:00" at the start of the hour, else to the second.
-            self.first_freeze_label = (
-                self.hour_labels[h] if step == 0
-                else self.first_freeze_time.strftime("%Y-%m-%d %H:%M:%S"))
-            self.first_freeze_section = section
-            self.first_freeze_position = float(self.L[:section].sum())
+            label=(self.hour_labels[h] if step == 0
+                   else when.strftime("%Y-%m-%d %H:%M:%S")),
+            section=section, position=float(self.L[:section].sum()))
+        for name, value in values.items():
+            setattr(self, f"first_{event}_{name}", value)
+        setattr(self, f"{event}_temperatures", np.array(T_water, dtype=float))
+        if self.ice:
+            phi = self.ice_fraction if phi is None else phi
+            setattr(self, f"{event}_ice_fractions", np.array(phi, dtype=float))
 
     def _record_times(self, n_hour_rows, n_step_rows):
         """
@@ -831,22 +1103,36 @@ class ThermalSimulation:
         """
         Time (h) between the first change of the inlet temperature or of
         the heating (start of change_hour, or the start of the simulation if
-        both are constant) and the first water temperature <= 0 °C in any
-        section. None if the water never reaches 0 °C.
+        both are constant) and the freeze: the first ice in any section
+        (without ice model: the first water temperature <= 0 °C). None if
+        the water never freezes.
 
-        run(exact_freeze=False): temperatures are only checked at the start
-        of each hour, so the water reached 0 °C during the hour before:
-        whole hours, accurate to 1 h.
+        run(exact_freeze=False): the water is only checked at the start of
+        each hour, so it froze during the hour before: whole hours, accurate
+        to 1 h.
         run(exact_freeze=True): the freeze happens first_freeze_step steps
         of dT into first_freeze_hour, i.e.
             (first_freeze_hour - change_hour) + first_freeze_step dT / 3600
         accurate to one step dT (a few seconds).
         """
-        if self.first_freeze_hour is None:
+        return self._hours_to("freeze")
+
+    def hours_to_blockage(self):
+        """
+        Same as hours_to_freeze(), up to the first blockage (a section with
+        phi >= blockage_fraction), None if no section is blocked. Exact to
+        one step dT with run(exact_freeze=True, stop_at="blockage").
+        """
+        return self._hours_to("blockage")
+
+    def _hours_to(self, event):
+        hour = getattr(self, f"first_{event}_hour")
+        if hour is None:
             return None
-        hours = self.first_freeze_hour - self._freeze_search_start()
-        if self.first_freeze_step:
-            hours += self.first_freeze_step * self.dt / 3600.0
+        hours = hour - self._freeze_search_start()
+        step = getattr(self, f"first_{event}_step")
+        if step:
+            hours += step * self.dt / 3600.0
         return hours
 
 
